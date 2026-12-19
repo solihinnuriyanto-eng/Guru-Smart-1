@@ -1,0 +1,429 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isUidOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function hasParentUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function hasParentStudent(userId, studentId) {
+      return isValidId(studentId)
+        && existsAfter(/databases/$(database)/documents/users/$(userId)/students/$(studentId));
+    }
+
+    function hasParentCp(userId, cpId) {
+      return isValidId(cpId)
+        && existsAfter(/databases/$(database)/documents/users/$(userId)/cps/$(cpId));
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isIsoDate(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isClockTime(val) {
+      return val is string && val.size() == 5 && val.matches('^\\d{2}:\\d{2}$');
+    }
+
+    function isSafeHttpsOrEmpty(val) {
+      return val is string && val.size() <= 500 && (val == '' || val.matches('^https://.+$'));
+    }
+
+    function isImmutableAudit() {
+      return incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+    }
+
+    function isValidCreateAudit(userId) {
+      return incoming().ownerId == request.auth.uid
+        && incoming().ownerId == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'nip', 'subject', 'school', 'semester',
+          'email', 'avatarUrl', 'readEventIds', 'seeded', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'nip', 'subject', 'school', 'semester',
+          'email', 'avatarUrl', 'readEventIds', 'seeded', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isBoundedString(data.name, 1, 160)
+        && isBoundedString(data.nip, 0, 80)
+        && isBoundedString(data.subject, 0, 120)
+        && isBoundedString(data.school, 0, 200)
+        && isBoundedString(data.semester, 0, 100)
+        && isBoundedString(data.email, 0, 254)
+        && isSafeHttpsOrEmpty(data.avatarUrl)
+        && data.readEventIds is list
+        && data.readEventIds.size() <= 100
+        && (data.readEventIds.size() == 0 || (data.readEventIds[0] is string && data.readEventIds[0].size() <= 128))
+        && data.seeded is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll([
+          'ownerId', 'nisn', 'name', 'className', 'gender',
+          'parentContact', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'nisn', 'name', 'className', 'gender',
+          'parentContact', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isBoundedString(data.nisn, 0, 40)
+        && isBoundedString(data.name, 1, 160)
+        && isBoundedString(data.className, 1, 80)
+        && (data.gender == 'L' || data.gender == 'P')
+        && isBoundedString(data.parentContact, 0, 80)
+        && isBoundedString(data.notes, 0, 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll([
+          'ownerId', 'date', 'className', 'studentId', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'date', 'className', 'studentId', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isIsoDate(data.date)
+        && isBoundedString(data.className, 1, 80)
+        && isValidId(data.studentId)
+        && (data.status == 'Hadir' || data.status == 'Izin' || data.status == 'Sakit' || data.status == 'Alpa')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGrade(data) {
+      return data.keys().hasAll([
+          'ownerId', 'studentId', 'className', 'subject', 'category',
+          'title', 'score', 'date', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'studentId', 'className', 'subject', 'category',
+          'title', 'score', 'date', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.studentId)
+        && isBoundedString(data.className, 1, 80)
+        && isBoundedString(data.subject, 1, 120)
+        && (data.category == 'Tugas' || data.category == 'UTS' || data.category == 'UAS' || data.category == 'Praktik')
+        && isBoundedString(data.title, 1, 200)
+        && (data.score is int || data.score is float)
+        && data.score >= 0
+        && data.score <= 100
+        && isIsoDate(data.date)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSession(data) {
+      return data.keys().hasAll([
+          'ownerId', 'day', 'startTime', 'endTime', 'subject',
+          'className', 'room', 'topic', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'day', 'startTime', 'endTime', 'subject',
+          'className', 'room', 'topic', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && (data.day == 'Senin' || data.day == 'Selasa' || data.day == 'Rabu' || data.day == 'Kamis' || data.day == 'Jumat')
+        && isClockTime(data.startTime)
+        && isClockTime(data.endTime)
+        && isBoundedString(data.subject, 1, 120)
+        && isBoundedString(data.className, 1, 80)
+        && isBoundedString(data.room, 0, 80)
+        && isBoundedString(data.topic, 0, 240)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEvent(data) {
+      return data.keys().hasAll([
+          'ownerId', 'date', 'time', 'title', 'category', 'description', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'date', 'time', 'title', 'category', 'description', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isIsoDate(data.date)
+        && isBoundedString(data.time, 0, 16)
+        && isBoundedString(data.title, 1, 200)
+        && (data.category == 'Ujian' || data.category == 'Rapat' || data.category == 'Akademik' || data.category == 'Libur' || data.category == 'Pengingat')
+        && isBoundedString(data.description, 0, 1000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActivity(data) {
+      return data.keys().hasAll([
+          'ownerId', 'timestamp', 'category', 'title', 'detail', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'timestamp', 'category', 'title', 'detail', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isBoundedString(data.timestamp, 1, 40)
+        && (data.category == 'presensi' || data.category == 'nilai' || data.category == 'agenda' || data.category == 'siswa' || data.category == 'profil' || data.category == 'rpm')
+        && isBoundedString(data.title, 1, 240)
+        && isBoundedString(data.detail, 0, 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCp(data) {
+      return data.keys().hasAll([
+          'ownerId', 'code', 'phase', 'subject', 'element',
+          'description', 'updatedAtIso', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'code', 'phase', 'subject', 'element',
+          'description', 'updatedAtIso', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isBoundedString(data.code, 1, 60)
+        && isBoundedString(data.phase, 1, 80)
+        && isBoundedString(data.subject, 1, 120)
+        && isBoundedString(data.element, 1, 160)
+        && isBoundedString(data.description, 1, 4000)
+        && isBoundedString(data.updatedAtIso, 0, 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAtp(data) {
+      return data.keys().hasAll([
+          'ownerId', 'cpId', 'code', 'className', 'objective',
+          'indicator', 'durationJP', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'cpId', 'code', 'className', 'objective',
+          'indicator', 'durationJP', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.cpId)
+        && isBoundedString(data.code, 1, 60)
+        && isBoundedString(data.className, 1, 80)
+        && isBoundedString(data.objective, 1, 1000)
+        && isBoundedString(data.indicator, 0, 1000)
+        && isBoundedString(data.durationJP, 0, 100)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRpm(data) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'status', 'source', 'createdAtIso',
+          'updatedAtIso', 'input', 'content', 'revisions', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'status', 'source', 'createdAtIso',
+          'updatedAtIso', 'input', 'content', 'revisions', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isBoundedString(data.title, 1, 240)
+        && (data.status == 'Draft' || data.status == 'Siap Cetak')
+        && (data.source == 'ai' || data.source == 'manual')
+        && isBoundedString(data.createdAtIso, 0, 40)
+        && isBoundedString(data.updatedAtIso, 0, 40)
+        && data.input is map
+        && data.input.size() <= 35
+        && data.content is map
+        && data.content.size() <= 20
+        && data.revisions is list
+        && data.revisions.size() <= 10
+        && (data.revisions.size() == 0 || data.revisions[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules (Per-User Isolated) ---
+    match /users/{userId} {
+      allow get: if isUidOwner(userId) && isValidId(userId) && (resource == null || existing().ownerId == request.auth.uid);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidId(userId) && isValidUserProfile(incoming()) && isValidCreateAudit(userId);
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && isImmutableAudit()
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nip', 'subject', 'school', 'semester', 'email', 'avatarUrl', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['readEventIds', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['seeded', 'updatedAt'])
+        );
+      allow delete: if isOwner(userId) && isValidId(userId) && existing().ownerId == request.auth.uid;
+
+      match /students/{studentId} {
+        allow get: if isUidOwner(userId) && isValidId(studentId) && (resource == null || existing().ownerId == request.auth.uid);
+        allow list: if isUidOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(studentId) && isValidStudent(incoming()) && isValidCreateAudit(userId) && hasParentUser(userId);
+        allow update: if isOwner(userId)
+          && isValidId(studentId)
+          && isValidStudent(incoming())
+          && isImmutableAudit()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['nisn', 'name', 'className', 'gender', 'parentContact', 'notes', 'updatedAt'])
+          && hasParentUser(userId);
+        allow delete: if isOwner(userId) && isValidId(studentId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /attendance/{attendanceId} {
+        allow get: if isUidOwner(userId) && isValidId(attendanceId) && (resource == null || existing().ownerId == request.auth.uid);
+        allow list: if isUidOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(attendanceId) && isValidAttendance(incoming()) && isValidCreateAudit(userId) && hasParentUser(userId) && hasParentStudent(userId, incoming().studentId);
+        allow update: if isOwner(userId)
+          && isValidId(attendanceId)
+          && isValidAttendance(incoming())
+          && isImmutableAudit()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['date', 'className', 'studentId', 'status', 'updatedAt'])
+          && hasParentUser(userId)
+          && hasParentStudent(userId, incoming().studentId);
+        allow delete: if isOwner(userId) && isValidId(attendanceId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /grades/{gradeId} {
+        allow get: if isUidOwner(userId) && isValidId(gradeId) && (resource == null || existing().ownerId == request.auth.uid);
+        allow list: if isUidOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(gradeId) && isValidGrade(incoming()) && isValidCreateAudit(userId) && hasParentUser(userId) && hasParentStudent(userId, incoming().studentId);
+        allow update: if isOwner(userId)
+          && isValidId(gradeId)
+          && isValidGrade(incoming())
+          && isImmutableAudit()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['studentId', 'className', 'subject', 'category', 'title', 'score', 'date', 'updatedAt'])
+          && hasParentUser(userId)
+          && hasParentStudent(userId, incoming().studentId);
+        allow delete: if isOwner(userId) && isValidId(gradeId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /schedule/{sessionId} {
+        allow get: if isUidOwner(userId) && isValidId(sessionId) && (resource == null || existing().ownerId == request.auth.uid);
+        allow list: if isUidOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(sessionId) && isValidSession(incoming()) && isValidCreateAudit(userId) && hasParentUser(userId);
+        allow update: if isOwner(userId)
+          && isValidId(sessionId)
+          && isValidSession(incoming())
+          && isImmutableAudit()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['day', 'startTime', 'endTime', 'subject', 'className', 'room', 'topic', 'updatedAt'])
+          && hasParentUser(userId);
+        allow delete: if isOwner(userId) && isValidId(sessionId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /events/{eventId} {
+        allow get: if isUidOwner(userId) && isValidId(eventId) && (resource == null || existing().ownerId == request.auth.uid);
+        allow list: if isUidOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(eventId) && isValidEvent(incoming()) && isValidCreateAudit(userId) && hasParentUser(userId);
+        allow update: if isOwner(userId)
+          && isValidId(eventId)
+          && isValidEvent(incoming())
+          && isImmutableAudit()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['date', 'time', 'title', 'category', 'description', 'updatedAt'])
+          && hasParentUser(userId);
+        allow delete: if isOwner(userId) && isValidId(eventId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /activities/{activityId} {
+        allow get: if isUidOwner(userId) && isValidId(activityId) && (resource == null || existing().ownerId == request.auth.uid);
+        allow list: if isUidOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(activityId) && isValidActivity(incoming()) && isValidCreateAudit(userId) && hasParentUser(userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(activityId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /cps/{cpId} {
+        allow get: if isUidOwner(userId) && isValidId(cpId) && (resource == null || existing().ownerId == request.auth.uid);
+        allow list: if isUidOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(cpId) && isValidCp(incoming()) && isValidCreateAudit(userId) && hasParentUser(userId);
+        allow update: if isOwner(userId)
+          && isValidId(cpId)
+          && isValidCp(incoming())
+          && isImmutableAudit()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'phase', 'subject', 'element', 'description', 'updatedAtIso', 'updatedAt'])
+          && hasParentUser(userId);
+        allow delete: if isOwner(userId) && isValidId(cpId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /atps/{atpId} {
+        allow get: if isUidOwner(userId) && isValidId(atpId) && (resource == null || existing().ownerId == request.auth.uid);
+        allow list: if isUidOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(atpId) && isValidAtp(incoming()) && isValidCreateAudit(userId) && hasParentUser(userId) && hasParentCp(userId, incoming().cpId);
+        allow update: if isOwner(userId)
+          && isValidId(atpId)
+          && isValidAtp(incoming())
+          && isImmutableAudit()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['cpId', 'code', 'className', 'objective', 'indicator', 'durationJP', 'updatedAt'])
+          && hasParentUser(userId)
+          && hasParentCp(userId, incoming().cpId);
+        allow delete: if isOwner(userId) && isValidId(atpId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /rpms/{rpmId} {
+        allow get: if isUidOwner(userId) && isValidId(rpmId) && (resource == null || existing().ownerId == request.auth.uid);
+        allow list: if isUidOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(rpmId) && isValidRpm(incoming()) && isValidCreateAudit(userId) && hasParentUser(userId);
+        allow update: if isOwner(userId)
+          && isValidId(rpmId)
+          && isValidRpm(incoming())
+          && isImmutableAudit()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'status', 'source', 'createdAtIso', 'updatedAtIso', 'input', 'content', 'revisions', 'updatedAt'])
+          && hasParentUser(userId);
+        allow delete: if isOwner(userId) && isValidId(rpmId) && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}

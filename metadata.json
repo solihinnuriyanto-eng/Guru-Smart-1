@@ -1,0 +1,6 @@
+{
+  "name": "GURU SMART",
+  "description": "Dashboard manajemen pembelajaran modern untuk guru: presensi kelas, penilaian siswa, jadwal mengajar, kalender akademik, dan pelaporan ringkas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
